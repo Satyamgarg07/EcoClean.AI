@@ -970,8 +970,9 @@ async def send_weekly_digest(dry_run: bool = False, user: dict = Depends(require
                 "count": len(recipients), "stats": stats, "would_send": True}
 
     sent, failed = 0, 0
+    public_base = os.environ.get("BACKEND_PUBLIC_URL") or os.environ.get("REACT_APP_BACKEND_URL", "")
     for u in recipients:
-        unsub_url = f"{os.environ.get('BACKEND_PUBLIC_URL','')}/api/unsubscribe/{_make_unsub_token(u['id'])}"
+        unsub_url = f"{public_base}/api/unsubscribe/{_make_unsub_token(u['id'])}"
         html = _digest_html(u, stats, top_leader, unsub_url)
         ok = await _send_resend_email(u["email"], "Your EcoClean.AI weekly recap 🌱", html)
         if ok: sent += 1

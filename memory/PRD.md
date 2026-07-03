@@ -40,16 +40,29 @@ Build EcoClean AI - AI-Powered Smart Waste Reporting & Management Platform. Citi
 - [x] Achievement auto-award: 6 badges (🌱🌿🌳♻️🌍🏆) auto-awarded at 10/50/100/250/500/1000 pts + notification
 
 ### Iteration 3 – Social + Achievements + In-app Push
-- [x] Shareable social impact cards: public `/impact/:id` page + `GET /api/impact/{id}` (no auth), with Web Share API + copy-link, before/after images, kg saved, CO₂ saved, AI summary
-- [x] Achievement gallery page `/achievements` with 6 badges, progress bar to next tier, locked/unlocked states, per-user progress
-- [x] In-app push notifications: NotifContext polls every 20s, unread red badge on navbar bell, sonner toasts for newly-arrived unread items, mark-all-read button, new endpoints `/api/notifications/unread-count` + `/api/notifications/read-all`
+- [x] Shareable social impact cards: public `/impact/:id` page + `GET /api/impact/{id}` (no auth), Web Share API + copy-link, before/after images, kg saved, CO₂ saved, AI summary
+- [x] Achievement gallery `/achievements` — 6 badges with progress bar to next tier, locked/unlocked states
+- [x] In-app notifications: unread badge on navbar bell, sonner toasts for new items, mark-all-read, `/api/notifications/unread-count` + `/api/notifications/read-all`
 - [x] "Open shareable impact card" button on completed report detail
+
+### Iteration 4 – Real-time + Privacy + Visibility
+- [x] WebSocket real-time notifications at `/api/ws/notifications` (JWT via query token); server pushes {event:'notification',data:{...}} on any notif insert; client falls back to 60s polling only when visible
+- [x] Citizen name opt-out for public impact cards (`share_name_publicly` field, register checkbox + Settings toggle, masking in `/api/impact/{id}`)
+- [x] Tab-visibility-aware polling (only fires when `document.visibilityState === 'visible'`; WS auto-reconnects on tab return)
+- [x] `/settings` page + `POST /api/users/me/privacy`
+
+### Iteration 5 – Weekly Digest Email
+- [x] `POST /api/admin/send-weekly-digest` (Resend-powered; `?dry_run=true` returns preview) with HTML template (glassmorphism-inspired, hero + 3 stat tiles + top-leader banner + CTA + unsub link)
+- [x] `GET /api/unsubscribe/{token}` (JWT-signed 1-year token; flips `email_notifications=false` on that user; returns branded HTML)
+- [x] `email_notifications` toggle on register + Settings
+- [x] Admin dashboard "Send weekly digest" button with inline status
+- [x] Endpoint returns clear 400 if `RESEND_API_KEY` is not set — no live sends attempted until user provides the key
 
 ## Backlog / Future
 - P1: Cloudinary integration (currently base64 in Mongo) — needs API keys from user
-- P2: Real-time WebSocket notifications (currently 20s polling)
-- P2: Citizen name masking / opt-out for public impact cards
-- P3: Multi-language support, mobile app wrapper, weekly digest email
+- P1: `RESEND_API_KEY` + verified sender domain — needs user to sign up + provide key to enable weekly digests
+- P2: Cron/APScheduler to auto-fire the digest every Sunday morning (currently manual admin button)
+- P3: Multi-language support, mobile app wrapper
 
 ## Known non-blocking items
 - Citizen "My reports" list depends on citizen_id match; fresh seed Priya starts with 0 reports (expected)

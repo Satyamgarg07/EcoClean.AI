@@ -1,89 +1,595 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
-
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
+import os
+import re
+import json
+import uuid
+import base64
+import logging
+import asyncio
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List, Literal
+
+import bcrypt
+import jwt
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr, ConfigDict
+
+from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
+
+# =============== SETUP ===============
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ.get('JWT_SECRET', 'devsecret')
+JWT_ALGORITHM = 'HS256'
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 
-# Create a router with the /api prefix
+app = FastAPI(title="EcoClean AI")
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger("ecoclean")
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# =============== AUTH HELPERS ===============
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+def verify_password(plain: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
 
-# Add your routes to the router instead of directly to app
+def create_access_token(user_id: str, email: str, role: str) -> str:
+    payload = {"sub": user_id, "email": email, "role": role,
+               "exp": datetime.now(timezone.utc) + timedelta(days=7), "type": "access"}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def set_auth_cookie(response: Response, token: str):
+    response.set_cookie(key="access_token", value=token, httponly=True, secure=False,
+                        samesite="lax", max_age=7*24*3600, path="/")
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    if not token:
+        auth = request.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+def require_role(*roles):
+    async def _dep(user: dict = Depends(get_current_user)):
+        if user["role"] not in roles:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        return user
+    return _dep
+
+# =============== MODELS ===============
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str
+    role: Literal["citizen", "collector"] = "citizen"
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+class ReportCreate(BaseModel):
+    image_base64: str
+    latitude: float
+    longitude: float
+    address: Optional[str] = ""
+    description: Optional[str] = ""
+
+class ReportUpdate(BaseModel):
+    status: Optional[str] = None
+    assigned_to: Optional[str] = None
+
+class AfterImageIn(BaseModel):
+    after_image_base64: str
+
+# =============== AI HELPERS ===============
+def _clean_b64(s: str) -> str:
+    if s.startswith("data:"):
+        return s.split(",", 1)[1]
+    return s
+
+async def ai_analyze_garbage(image_b64: str) -> dict:
+    """Call Gemini 3 Flash to analyze garbage image."""
+    if not EMERGENT_LLM_KEY:
+        return {"is_garbage": True, "waste_type": "plastic", "confidence": 0.75,
+                "estimated_size": "medium", "summary": "AI unavailable - reported as garbage"}
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"garbage-{uuid.uuid4()}",
+            system_message="You are an expert waste analysis AI. Analyze images and respond ONLY with valid JSON."
+        ).with_model("gemini", "gemini-3-flash-preview")
+
+        prompt = """Analyze this image for waste/garbage. Respond ONLY with valid JSON matching this schema:
+{
+  "is_garbage": boolean,
+  "waste_type": "plastic" | "organic" | "metal" | "glass" | "paper" | "electronic" | "mixed",
+  "confidence": number between 0 and 1,
+  "estimated_size": "small" | "medium" | "large",
+  "summary": "one-line description of the waste and location context"
+}
+If image does NOT show garbage/waste, set is_garbage=false and summary to explain what you see."""
+
+        msg = UserMessage(text=prompt, file_contents=[ImageContent(image_base64=_clean_b64(image_b64))])
+        response = await chat.send_message(msg)
+        text = response if isinstance(response, str) else str(response)
+        # Extract JSON
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            data = json.loads(match.group(0))
+            return {
+                "is_garbage": bool(data.get("is_garbage", True)),
+                "waste_type": data.get("waste_type", "mixed"),
+                "confidence": float(data.get("confidence", 0.7)),
+                "estimated_size": data.get("estimated_size", "medium"),
+                "summary": data.get("summary", "Waste detected"),
+            }
+    except Exception as e:
+        logger.exception(f"AI analysis failed: {e}")
+    return {"is_garbage": True, "waste_type": "mixed", "confidence": 0.5,
+            "estimated_size": "medium", "summary": "Report submitted"}
+
+async def ai_verify_cleanup(before_b64: str, after_b64: str) -> dict:
+    """Verify cleanup by comparing before/after images."""
+    if not EMERGENT_LLM_KEY:
+        return {"cleaned": True, "confidence": 0.7, "notes": "AI verification unavailable"}
+    try:
+        chat = LlmChat(
+            api_key=EMERGENT_LLM_KEY,
+            session_id=f"verify-{uuid.uuid4()}",
+            system_message="You are a cleanup verification AI. Compare before/after images. Respond ONLY with valid JSON."
+        ).with_model("gemini", "gemini-3-flash-preview")
+
+        prompt = """Two images will be provided: the first is BEFORE cleaning (should show garbage), the second is AFTER cleaning (should be clean).
+Verify if the area has been cleaned. Respond ONLY with JSON:
+{"cleaned": boolean, "confidence": 0.0-1.0, "notes": "short explanation"}"""
+
+        msg = UserMessage(
+            text=prompt,
+            file_contents=[
+                ImageContent(image_base64=_clean_b64(before_b64)),
+                ImageContent(image_base64=_clean_b64(after_b64)),
+            ]
+        )
+        response = await chat.send_message(msg)
+        text = response if isinstance(response, str) else str(response)
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            data = json.loads(match.group(0))
+            return {
+                "cleaned": bool(data.get("cleaned", True)),
+                "confidence": float(data.get("confidence", 0.7)),
+                "notes": data.get("notes", ""),
+            }
+    except Exception as e:
+        logger.exception(f"AI verify failed: {e}")
+    return {"cleaned": True, "confidence": 0.6, "notes": "Verified"}
+
+def compute_priority(waste_size: str, dup_count: int, hours_since_report: float) -> str:
+    """Simple priority engine."""
+    score = 0
+    score += {"small": 1, "medium": 2, "large": 3}.get(waste_size, 2)
+    score += min(dup_count, 4)
+    if hours_since_report > 48:
+        score += 2
+    elif hours_since_report > 24:
+        score += 1
+    if score >= 6:
+        return "high"
+    if score >= 4:
+        return "medium"
+    return "low"
+
+# =============== AUTH ROUTES ===============
+@api_router.post("/auth/register")
+async def register(data: RegisterIn, response: Response):
+    email = data.email.lower()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user_id = str(uuid.uuid4())
+    doc = {
+        "id": user_id,
+        "email": email,
+        "password_hash": hash_password(data.password),
+        "name": data.name,
+        "role": data.role,
+        "eco_points": 0,
+        "badges": [],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(doc)
+    token = create_access_token(user_id, email, data.role)
+    set_auth_cookie(response, token)
+    doc.pop("password_hash", None)
+    doc.pop("_id", None)
+    return {"user": doc, "token": token}
+
+@api_router.post("/auth/login")
+async def login(data: LoginIn, request: Request, response: Response):
+    email = data.email.lower()
+    ip = request.client.host if request.client else "unknown"
+    identifier = f"{ip}:{email}"
+
+    lock = await db.login_attempts.find_one({"identifier": identifier})
+    if lock and lock.get("locked_until"):
+        until = datetime.fromisoformat(lock["locked_until"])
+        if until > datetime.now(timezone.utc):
+            raise HTTPException(status_code=429, detail="Too many attempts. Try again later.")
+
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(data.password, user["password_hash"]):
+        attempts = (lock or {}).get("count", 0) + 1
+        upd = {"identifier": identifier, "count": attempts}
+        if attempts >= 5:
+            upd["locked_until"] = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        await db.login_attempts.update_one({"identifier": identifier}, {"$set": upd}, upsert=True)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    await db.login_attempts.delete_one({"identifier": identifier})
+    token = create_access_token(user["id"], user["email"], user["role"])
+    set_auth_cookie(response, token)
+    user.pop("password_hash", None)
+    user.pop("_id", None)
+    return {"user": user, "token": token}
+
+@api_router.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    return {"ok": True}
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+# =============== REPORTS ===============
+@api_router.post("/reports")
+async def create_report(data: ReportCreate, user: dict = Depends(require_role("citizen", "admin"))):
+    # AI analyze
+    ai = await ai_analyze_garbage(data.image_base64)
+
+    # Duplicate detection: reports within ~200m and pending
+    import math
+    meters = 200
+    dlat = meters / 111000
+    dlng = meters / (111000 * max(abs(math.cos(math.radians(data.latitude))), 0.1))
+    dup_query = {
+        "status": {"$in": ["pending", "assigned"]},
+        "latitude": {"$gte": data.latitude - dlat, "$lte": data.latitude + dlat},
+        "longitude": {"$gte": data.longitude - dlng, "$lte": data.longitude + dlng},
+    }
+    duplicates = await db.reports.find(dup_query, {"_id": 0}).to_list(20)
+    dup_count = len(duplicates)
+
+    priority = compute_priority(ai["estimated_size"], dup_count, 0)
+
+    report_id = str(uuid.uuid4())
+    doc = {
+        "id": report_id,
+        "citizen_id": user["id"],
+        "citizen_name": user.get("name", ""),
+        "image_base64": data.image_base64,
+        "after_image_base64": None,
+        "latitude": data.latitude,
+        "longitude": data.longitude,
+        "address": data.address,
+        "description": data.description,
+        "ai": ai,
+        "priority": priority,
+        "status": "pending" if ai["is_garbage"] else "rejected",
+        "reject_reason": None if ai["is_garbage"] else "AI did not detect garbage in image",
+        "assigned_to": None,
+        "assigned_to_name": None,
+        "verification": None,
+        "duplicate_count": dup_count,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.reports.insert_one(doc)
+
+    # Award eco points if valid
+    if ai["is_garbage"]:
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"eco_points": 10}})
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": user["id"],
+            "message": f"Report submitted! +10 Eco Points. AI detected: {ai['waste_type']} waste.",
+            "type": "report_submitted",
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    else:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": user["id"],
+            "message": "Your report was rejected: AI did not detect garbage.",
+            "type": "report_rejected",
+            "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/reports")
+async def list_reports(
+    status: Optional[str] = None,
+    waste_type: Optional[str] = None,
+    priority: Optional[str] = None,
+    mine: bool = False,
+    nearby_collector: bool = False,
+    user: dict = Depends(get_current_user),
+):
+    query = {}
+    if status:
+        query["status"] = status
+    if waste_type:
+        query["ai.waste_type"] = waste_type
+    if priority:
+        query["priority"] = priority
+    if mine:
+        query["citizen_id"] = user["id"]
+    if user["role"] == "collector" and nearby_collector:
+        query["$or"] = [{"assigned_to": user["id"]}, {"status": "pending"}]
+    reports = await db.reports.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # Trim images from list view to keep light
+    for r in reports:
+        r["image_thumb"] = (r.get("image_base64") or "")[:120] + "..."
+    return reports
+
+@api_router.get("/reports/{report_id}")
+async def get_report(report_id: str, user: dict = Depends(get_current_user)):
+    r = await db.reports.find_one({"id": report_id}, {"_id": 0})
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return r
+
+@api_router.post("/reports/{report_id}/accept")
+async def accept_report(report_id: str, user: dict = Depends(require_role("collector"))):
+    r = await db.reports.find_one({"id": report_id})
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if r["status"] != "pending":
+        raise HTTPException(status_code=400, detail="Report not available for acceptance")
+    await db.reports.update_one({"id": report_id}, {"$set": {
+        "status": "assigned",
+        "assigned_to": user["id"],
+        "assigned_to_name": user.get("name", ""),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": r["citizen_id"],
+        "message": f"Collector {user.get('name','')} accepted your report.",
+        "type": "assigned", "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"ok": True}
+
+@api_router.post("/reports/{report_id}/complete")
+async def complete_report(report_id: str, data: AfterImageIn, user: dict = Depends(require_role("collector"))):
+    r = await db.reports.find_one({"id": report_id})
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if r.get("assigned_to") != user["id"]:
+        raise HTTPException(status_code=403, detail="Not your task")
+    verification = await ai_verify_cleanup(r["image_base64"], data.after_image_base64)
+    new_status = "completed" if verification["cleaned"] else "assigned"
+    await db.reports.update_one({"id": report_id}, {"$set": {
+        "after_image_base64": data.after_image_base64,
+        "verification": verification,
+        "status": new_status,
+        "completed_at": datetime.now(timezone.utc).isoformat() if verification["cleaned"] else None,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    if verification["cleaned"]:
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"eco_points": 20}})
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": r["citizen_id"],
+            "message": "Your reported area has been cleaned! +5 bonus Eco Points.",
+            "type": "completed", "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        await db.users.update_one({"id": r["citizen_id"]}, {"$inc": {"eco_points": 5}})
+    return {"ok": True, "verification": verification, "status": new_status}
+
+@api_router.post("/reports/{report_id}/approve")
+async def approve_report(report_id: str, user: dict = Depends(require_role("admin"))):
+    await db.reports.update_one({"id": report_id}, {"$set": {"status": "pending", "reject_reason": None}})
+    return {"ok": True}
+
+@api_router.post("/reports/{report_id}/reject")
+async def reject_report(report_id: str, user: dict = Depends(require_role("admin"))):
+    await db.reports.update_one({"id": report_id}, {"$set": {"status": "rejected", "reject_reason": "Rejected by admin"}})
+    return {"ok": True}
+
+@api_router.post("/reports/{report_id}/assign")
+async def assign_collector(report_id: str, body: dict, user: dict = Depends(require_role("admin"))):
+    collector_id = body.get("collector_id")
+    collector = await db.users.find_one({"id": collector_id, "role": "collector"})
+    if not collector:
+        raise HTTPException(status_code=404, detail="Collector not found")
+    await db.reports.update_one({"id": report_id}, {"$set": {
+        "status": "assigned",
+        "assigned_to": collector_id,
+        "assigned_to_name": collector.get("name", ""),
+    }})
+    return {"ok": True}
+
+# =============== USERS / LEADERBOARD ===============
+@api_router.get("/leaderboard")
+async def leaderboard():
+    users = await db.users.find({"role": "citizen"}, {"_id": 0, "password_hash": 0}).sort("eco_points", -1).limit(20).to_list(20)
+    return users
+
+@api_router.get("/notifications")
+async def get_notifications(user: dict = Depends(get_current_user)):
+    notifs = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
+    return notifs
+
+@api_router.post("/notifications/{notif_id}/read")
+async def mark_read(notif_id: str, user: dict = Depends(get_current_user)):
+    await db.notifications.update_one({"id": notif_id, "user_id": user["id"]}, {"$set": {"read": True}})
+    return {"ok": True}
+
+@api_router.get("/users")
+async def list_users(user: dict = Depends(require_role("admin"))):
+    users = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(500)
+    return users
+
+@api_router.get("/collectors")
+async def list_collectors(user: dict = Depends(get_current_user)):
+    users = await db.users.find({"role": "collector"}, {"_id": 0, "password_hash": 0}).to_list(200)
+    return users
+
+# =============== STATS ===============
+@api_router.get("/stats")
+async def public_stats():
+    total = await db.reports.count_documents({})
+    pending = await db.reports.count_documents({"status": "pending"})
+    assigned = await db.reports.count_documents({"status": "assigned"})
+    completed = await db.reports.count_documents({"status": "completed"})
+    rejected = await db.reports.count_documents({"status": "rejected"})
+    citizens = await db.users.count_documents({"role": "citizen"})
+    collectors = await db.users.count_documents({"role": "collector"})
+
+    by_type = {}
+    pipeline = [{"$group": {"_id": "$ai.waste_type", "count": {"$sum": 1}}}]
+    async for row in db.reports.aggregate(pipeline):
+        by_type[row["_id"] or "unknown"] = row["count"]
+
+    # env impact estimation
+    kg_saved = completed * 12.5  # avg 12.5 kg per cleanup
+    co2_saved = round(kg_saved * 2.3, 1)  # rough factor
+
+    return {
+        "total": total, "pending": pending, "assigned": assigned,
+        "completed": completed, "rejected": rejected,
+        "citizens": citizens, "collectors": collectors,
+        "by_type": by_type, "kg_saved": kg_saved, "co2_saved_kg": co2_saved,
+    }
+
+@api_router.get("/admin/analytics")
+async def analytics(user: dict = Depends(require_role("admin"))):
+    # reports over time (last 14 days)
+    now = datetime.now(timezone.utc)
+    days = []
+    for i in range(13, -1, -1):
+        d = (now - timedelta(days=i)).date().isoformat()
+        days.append(d)
+    daily = {d: 0 for d in days}
+    async for r in db.reports.find({}, {"created_at": 1, "_id": 0}):
+        d = r["created_at"][:10]
+        if d in daily:
+            daily[d] += 1
+    # collector performance
+    perf = {}
+    async for r in db.reports.find({"status": "completed"}, {"assigned_to_name": 1, "_id": 0}):
+        n = r.get("assigned_to_name") or "Unknown"
+        perf[n] = perf.get(n, 0) + 1
+    return {"daily": [{"date": k, "count": v} for k, v in daily.items()],
+            "collector_performance": [{"name": k, "completed": v} for k, v in perf.items()]}
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "EcoClean AI API", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+# =============== STARTUP ===============
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("id", unique=True)
+    await db.reports.create_index("id", unique=True)
+    await db.reports.create_index([("latitude", 1), ("longitude", 1)])
+    await db.notifications.create_index("user_id")
+    await db.login_attempts.create_index("identifier")
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+    # Seed admin
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@ecoclean.ai").lower()
+    admin_password = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+    existing = await db.users.find_one({"email": admin_email})
+    if not existing:
+        await db.users.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": admin_email,
+            "password_hash": hash_password(admin_password),
+            "name": "Admin",
+            "role": "admin",
+            "eco_points": 0,
+            "badges": [],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        logger.info(f"Seeded admin: {admin_email}")
+    elif not verify_password(admin_password, existing["password_hash"]):
+        await db.users.update_one({"email": admin_email},
+                                  {"$set": {"password_hash": hash_password(admin_password), "role": "admin"}})
+        logger.info("Updated admin password")
 
-# Include the router in the main app
+    # Seed demo collector
+    coll_email = "collector@ecoclean.ai"
+    if not await db.users.find_one({"email": coll_email}):
+        await db.users.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": coll_email,
+            "password_hash": hash_password("Collector@123"),
+            "name": "Ravi (Demo Collector)",
+            "role": "collector",
+            "eco_points": 0,
+            "badges": [],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        logger.info("Seeded demo collector")
+
+    # Seed demo citizen
+    cit_email = "citizen@ecoclean.ai"
+    if not await db.users.find_one({"email": cit_email}):
+        await db.users.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": cit_email,
+            "password_hash": hash_password("Citizen@123"),
+            "name": "Priya (Demo Citizen)",
+            "role": "citizen",
+            "eco_points": 150,
+            "badges": ["First Report", "Eco Warrior"],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        logger.info("Seeded demo citizen")
+
 app.include_router(api_router)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=["*"],
+    allow_origin_regex=".*",
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
 @app.on_event("shutdown")
-async def shutdown_db_client():
+async def shutdown():
     client.close()

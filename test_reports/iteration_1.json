@@ -1,0 +1,38 @@
+{
+  "summary": "First-iteration full backend+frontend testing of EcoClean AI. Backend: 20/22 pytest cases passed, 1 skipped (AI cleanup verification path when AI marks image not-garbage), 1 failed (brute-force lockout doesn't trigger through ingress). Frontend: Landing, Login (demo buttons), Citizen dash (points, leaderboard, reports), Collector dash (tabs+accept), Admin dash (stats, charts, tables, approve/reject/assign), Map (Leaflet tiles + status markers + filters), Dark mode toggle all working. Bearer-token auth via localStorage.ec_token persists across refresh.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/auth/login", "issue": "Brute-force lockout keyed by request.client.host + email — behind the k8s ingress the client host is not the real client IP; 5 consecutive wrong-password attempts did NOT trigger 429 (all 6 returned 401). Lockout mechanism ineffective as-is. Consider using X-Forwarded-For (leftmost) or key lockout by email only."},
+      {"endpoint": "GET /api/reports (list)", "issue": "Response replaces the full image_base64 payload with an `image_thumb` field that is the first 120 chars of base64 + '...'. That is not a valid image URL/data URI, so any UI card that tries to render the trimmed value as an <img src> shows a broken/empty image (visible on Collector task cards)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "CollectorDashboard task cards", "issue": "Report photo thumbnail area renders blank/broken because backend only returns truncated `image_thumb` (base64 first 120 chars + '...') which is not a valid data URI. Either return a proper resized thumb data URI, or fetch full report on hover/click.", "selector": "collector task card image", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Landing hero", "issues": ["Hero-right image (sunset field) is unrelated to a 'waste reporting' theme — consider a photo of littered street / cleanup crew / garbage bin for context relevance."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/backend_test.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Fix brute-force lockout: parse X-Forwarded-For header for real client IP OR key lockout purely by email so 5 wrong attempts always trigger 429.",
+    "Fix /api/reports list response: replace broken `image_thumb` (truncated base64) with either a real small data-URI thumbnail or drop the field and lazy-fetch full report; update Collector card to not attempt to render an invalid image.",
+    "Optional: replace landing hero image with a scene relevant to waste/cleanup."
+  ],
+  "critical_code_review_comments": [
+    "server.py list_reports() sets r['image_thumb'] = image_base64[:120] + '...' — this is not a usable image (invalid base64 truncation). If the intent is to keep list payload small, either strip image_base64 entirely and expose GET /reports/{id} for full image, or store a real thumbnail on create.",
+    "Lockout logic uses request.client.host which is the k8s ingress IP, not the actual client IP. Behind a proxy this must use X-Forwarded-For or the security control is bypassed.",
+    "compute_priority signature includes hours_since_report but caller always passes 0, so time-based escalation is dead code.",
+    "CORS: allow_origins=['*'] together with allow_credentials=True is technically invalid per CORS spec (browsers block credentialed requests to wildcard). App still works because it uses Bearer tokens not cookies, but should be tightened."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "90% (20/22 pass, 1 skip, 1 fail)", "frontend": "~95% (all critical flows work; only broken thumb image bug found)"},
+  "test_credentials": "admin@ecoclean.ai/Admin@123, collector@ecoclean.ai/Collector@123, citizen@ecoclean.ai/Citizen@123 — all confirmed working.",
+  "seed_data_creation": "Tests generated several TEST_ users and ~5 reports (Bengaluru + assorted lat/long) attached to the seeded citizen. Reports persist in Mongo.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest suite lives at /app/backend/tests/backend_test.py — run with `pytest /app/backend/tests/backend_test.py -v`. Uses REACT_APP_BACKEND_URL. Real base64 JPEG images generated with PIL are embedded in test file. Two known issues: (1) lockout uses ingress IP so 429 never fires — retest after main agent fixes with X-Forwarded-For; (2) /api/reports list returns broken `image_thumb` string — retest collector card thumbnail rendering after fix."
+}

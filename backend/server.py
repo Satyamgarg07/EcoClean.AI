@@ -5,6 +5,7 @@ load_dotenv(ROOT_DIR / '.env')
 
 import os
 import re
+import io
 import json
 import uuid
 import base64
@@ -15,7 +16,9 @@ from typing import Optional, List, Literal
 
 import bcrypt
 import jwt
+import httpx
 from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends
+from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
@@ -269,6 +272,62 @@ async def logout(response: Response):
 async def me(user: dict = Depends(get_current_user)):
     return user
 
+# ----- Emergent-managed Google Auth -----
+# REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+class GoogleSessionIn(BaseModel):
+    session_id: str
+
+@api_router.post("/auth/google-session")
+async def google_session(data: GoogleSessionIn, response: Response):
+    """Exchange Emergent session_id for user info, upsert user, return our JWT."""
+    try:
+        async with httpx.AsyncClient(timeout=15) as h:
+            r = await h.get(
+                "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                headers={"X-Session-ID": data.session_id},
+            )
+        if r.status_code != 200:
+            raise HTTPException(status_code=401, detail="Invalid session")
+        info = r.json()
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"Google auth exchange failed: {e}")
+        raise HTTPException(status_code=502, detail="Auth provider unavailable")
+
+    email = (info.get("email") or "").lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Google returned no email")
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        # Update picture/name if changed
+        await db.users.update_one({"email": email}, {"$set": {
+            "name": info.get("name") or existing.get("name", ""),
+            "picture": info.get("picture", existing.get("picture", "")),
+        }})
+        user = await db.users.find_one({"email": email}, {"_id": 0, "password_hash": 0})
+    else:
+        user_id = str(uuid.uuid4())
+        user = {
+            "id": user_id,
+            "email": email,
+            "password_hash": "",  # google-only account, no password
+            "name": info.get("name") or email.split("@")[0],
+            "picture": info.get("picture", ""),
+            "role": "citizen",
+            "eco_points": 0,
+            "badges": [],
+            "auth_provider": "google",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(user)
+        user.pop("password_hash", None)
+
+    token = create_access_token(user["id"], user["email"], user["role"])
+    set_auth_cookie(response, token)
+    return {"user": user, "token": token}
+
 # =============== REPORTS ===============
 @api_router.post("/reports")
 async def create_report(data: ReportCreate, user: dict = Depends(require_role("citizen", "admin"))):
@@ -325,6 +384,7 @@ async def create_report(data: ReportCreate, user: dict = Depends(require_role("c
             "read": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
+        await _award_badges(user["id"])
     else:
         await db.notifications.insert_one({
             "id": str(uuid.uuid4()),
@@ -418,6 +478,8 @@ async def complete_report(report_id: str, data: AfterImageIn, user: dict = Depen
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
         await db.users.update_one({"id": r["citizen_id"]}, {"$inc": {"eco_points": 5}})
+        await _award_badges(user["id"])
+        await _award_badges(r["citizen_id"])
     return {"ok": True, "verification": verification, "status": new_status}
 
 @api_router.post("/reports/{report_id}/approve")
@@ -520,6 +582,209 @@ async def analytics(user: dict = Depends(require_role("admin"))):
 @api_router.get("/")
 async def root():
     return {"message": "EcoClean AI API", "status": "ok"}
+
+# =============== P2: EMERGENCY / VOLUNTEER / SCHEDULE / PDF / ACHIEVEMENTS ===============
+
+BADGES = [
+    (10,   "First Report",   "🌱"),
+    (50,   "Eco Sprout",     "🌿"),
+    (100,  "Green Guardian", "🌳"),
+    (250,  "Waste Warrior",  "♻️"),
+    (500,  "Planet Hero",    "🌍"),
+    (1000, "Legend",         "🏆"),
+]
+
+async def _award_badges(user_id: str):
+    u = await db.users.find_one({"id": user_id})
+    if not u:
+        return []
+    have = set(u.get("badges") or [])
+    pts = u.get("eco_points", 0)
+    new_ones = []
+    for threshold, name, emoji in BADGES:
+        label = f"{emoji} {name}"
+        if pts >= threshold and label not in have:
+            have.add(label)
+            new_ones.append(label)
+    if new_ones:
+        await db.users.update_one({"id": user_id}, {"$set": {"badges": list(have)}})
+        for b in new_ones:
+            await db.notifications.insert_one({
+                "id": str(uuid.uuid4()), "user_id": user_id,
+                "message": f"Achievement unlocked: {b}!",
+                "type": "achievement", "read": False,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+    return new_ones
+
+@api_router.post("/reports/{report_id}/emergency")
+async def mark_emergency(report_id: str, user: dict = Depends(get_current_user)):
+    r = await db.reports.find_one({"id": report_id})
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if user["role"] not in ("citizen", "admin"):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await db.reports.update_one({"id": report_id}, {"$set": {
+        "priority": "high",
+        "is_emergency": True,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }})
+    # Notify all collectors
+    collectors = await db.users.find({"role": "collector"}, {"id": 1}).to_list(200)
+    for c in collectors:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()), "user_id": c["id"],
+            "message": "🚨 Emergency cleanup requested near you!",
+            "type": "emergency", "read": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    return {"ok": True}
+
+# ----- Volunteer registration -----
+class VolunteerIn(BaseModel):
+    name: str
+    email: EmailStr
+    phone: str
+    city: str
+    availability: str
+    ngo: Optional[str] = ""
+    message: Optional[str] = ""
+
+@api_router.post("/volunteers")
+async def register_volunteer(data: VolunteerIn):
+    doc = {"id": str(uuid.uuid4()), **data.model_dump(),
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.volunteers.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/volunteers")
+async def list_volunteers(user: dict = Depends(require_role("admin"))):
+    vs = await db.volunteers.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return vs
+
+# ----- Waste collection scheduling -----
+class ScheduleIn(BaseModel):
+    title: str
+    location: str
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    date: str  # ISO date
+    description: Optional[str] = ""
+
+@api_router.post("/schedules")
+async def create_schedule(data: ScheduleIn, user: dict = Depends(require_role("admin"))):
+    doc = {"id": str(uuid.uuid4()), **data.model_dump(),
+           "created_by": user["id"], "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.schedules.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/schedules")
+async def list_schedules():
+    items = await db.schedules.find({}, {"_id": 0}).sort("date", 1).to_list(200)
+    return items
+
+@api_router.delete("/schedules/{sid}")
+async def delete_schedule(sid: str, user: dict = Depends(require_role("admin"))):
+    await db.schedules.delete_one({"id": sid})
+    return {"ok": True}
+
+# ----- Monthly PDF report -----
+@api_router.get("/admin/monthly-report.pdf")
+async def monthly_pdf(user: dict = Depends(require_role("admin"))):
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    iso_start = month_start.isoformat()
+
+    total = await db.reports.count_documents({"created_at": {"$gte": iso_start}})
+    completed = await db.reports.count_documents({"created_at": {"$gte": iso_start}, "status": "completed"})
+    pending = await db.reports.count_documents({"created_at": {"$gte": iso_start}, "status": "pending"})
+    rejected = await db.reports.count_documents({"created_at": {"$gte": iso_start}, "status": "rejected"})
+
+    by_type = {}
+    async for row in db.reports.aggregate([
+        {"$match": {"created_at": {"$gte": iso_start}}},
+        {"$group": {"_id": "$ai.waste_type", "count": {"$sum": 1}}}
+    ]):
+        by_type[row["_id"] or "unknown"] = row["count"]
+
+    perf = {}
+    async for r in db.reports.find({"status": "completed", "created_at": {"$gte": iso_start}},
+                                    {"assigned_to_name": 1, "_id": 0}):
+        n = r.get("assigned_to_name") or "Unknown"
+        perf[n] = perf.get(n, 0) + 1
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=2*cm, bottomMargin=2*cm)
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle('h1', parent=styles['Heading1'], textColor=colors.HexColor("#10B981"), fontSize=22)
+    body = styles['BodyText']
+
+    story = []
+    story.append(Paragraph("EcoClean.AI — Monthly Report", h1))
+    story.append(Paragraph(f"Period: {month_start.strftime('%B %Y')}", body))
+    story.append(Spacer(1, 12))
+
+    stats_data = [["Metric", "Value"],
+                  ["Total reports", str(total)],
+                  ["Completed", str(completed)],
+                  ["Pending", str(pending)],
+                  ["Rejected", str(rejected)],
+                  ["Waste diverted (est.)", f"{completed * 12.5} kg"],
+                  ["CO₂ saved (est.)", f"{round(completed * 12.5 * 2.3, 1)} kg"]]
+    t = Table(stats_data, colWidths=[8*cm, 6*cm])
+    t.setStyle(TableStyle([
+        ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#10B981")),
+        ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+        ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
+        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#e2e8f0")),
+        ('BACKGROUND', (0,1), (-1,-1), colors.HexColor("#f8fafc")),
+    ]))
+    story.append(t)
+    story.append(Spacer(1, 20))
+
+    story.append(Paragraph("Waste type breakdown", styles['Heading2']))
+    if by_type:
+        rows = [["Type", "Reports"]] + [[k.capitalize(), str(v)] for k, v in sorted(by_type.items(), key=lambda x: -x[1])]
+        t2 = Table(rows, colWidths=[8*cm, 6*cm])
+        t2.setStyle(TableStyle([
+            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#059669")),
+            ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#e2e8f0")),
+        ]))
+        story.append(t2)
+    else:
+        story.append(Paragraph("No data for this month.", body))
+    story.append(Spacer(1, 20))
+
+    story.append(Paragraph("Collector performance", styles['Heading2']))
+    if perf:
+        rows = [["Collector", "Completed"]] + [[k, str(v)] for k, v in sorted(perf.items(), key=lambda x: -x[1])]
+        t3 = Table(rows, colWidths=[8*cm, 6*cm])
+        t3.setStyle(TableStyle([
+            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#059669")),
+            ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+            ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#e2e8f0")),
+        ]))
+        story.append(t3)
+    else:
+        story.append(Paragraph("No completions this month.", body))
+
+    story.append(Spacer(1, 30))
+    story.append(Paragraph("Generated by EcoClean.AI · " + now.strftime("%Y-%m-%d %H:%M UTC"),
+                           ParagraphStyle('foot', parent=body, textColor=colors.HexColor("#94a3b8"), fontSize=9)))
+
+    doc.build(story)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=ecoclean-{now.strftime('%Y-%m')}.pdf"})
 
 # =============== STARTUP ===============
 @app.on_event("startup")

@@ -15,6 +15,8 @@ export default function Navbar() {
   if (user && user.role === "admin") links.push({ to: "/admin", label: "Admin" });
   if (user) links.push({ to: "/map", label: "Map" });
   links.push({ to: "/leaderboard", label: "Leaderboard" });
+  links.push({ to: "/schedules", label: "Events" });
+  if (!user) links.push({ to: "/volunteer", label: "Volunteer" });
 
   return (
     <header className="sticky top-4 z-40 mx-auto max-w-7xl px-4 sm:px-6">

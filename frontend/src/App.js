@@ -1,5 +1,5 @@
 import React from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import Landing from "@/pages/Landing";
 import Login from "@/pages/Login";
@@ -11,6 +11,9 @@ import MapView from "@/pages/MapView";
 import Leaderboard from "@/pages/Leaderboard";
 import Notifications from "@/pages/Notifications";
 import ReportDetail from "@/pages/ReportDetail";
+import Volunteer from "@/pages/Volunteer";
+import Schedules from "@/pages/Schedules";
+import AuthCallback from "@/pages/AuthCallback";
 import "@/index.css";
 
 function Protected({ children, roles }) {
@@ -30,23 +33,36 @@ function DashboardRouter() {
   return <Navigate to="/citizen" replace />;
 }
 
+function AppRouter() {
+  const loc = useLocation();
+  // Emergent OAuth returns with #session_id=... — handle it first before other routes
+  if (loc.hash && loc.hash.includes("session_id=")) {
+    return <AuthCallback />;
+  }
+  return (
+    <Routes>
+      <Route path="/" element={<Landing />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+      <Route path="/volunteer" element={<Volunteer />} />
+      <Route path="/schedules" element={<Schedules />} />
+      <Route path="/dashboard" element={<DashboardRouter />} />
+      <Route path="/citizen" element={<Protected roles={["citizen", "admin"]}><CitizenDashboard /></Protected>} />
+      <Route path="/collector" element={<Protected roles={["collector", "admin"]}><CollectorDashboard /></Protected>} />
+      <Route path="/admin" element={<Protected roles={["admin"]}><AdminDashboard /></Protected>} />
+      <Route path="/map" element={<Protected><MapView /></Protected>} />
+      <Route path="/leaderboard" element={<Leaderboard />} />
+      <Route path="/notifications" element={<Protected><Notifications /></Protected>} />
+      <Route path="/reports/:id" element={<Protected><ReportDetail /></Protected>} />
+    </Routes>
+  );
+}
+
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/dashboard" element={<DashboardRouter />} />
-          <Route path="/citizen" element={<Protected roles={["citizen", "admin"]}><CitizenDashboard /></Protected>} />
-          <Route path="/collector" element={<Protected roles={["collector", "admin"]}><CollectorDashboard /></Protected>} />
-          <Route path="/admin" element={<Protected roles={["admin"]}><AdminDashboard /></Protected>} />
-          <Route path="/map" element={<Protected><MapView /></Protected>} />
-          <Route path="/leaderboard" element={<Leaderboard />} />
-          <Route path="/notifications" element={<Protected><Notifications /></Protected>} />
-          <Route path="/reports/:id" element={<Protected><ReportDetail /></Protected>} />
-        </Routes>
+        <AppRouter />
       </BrowserRouter>
     </AuthProvider>
   );

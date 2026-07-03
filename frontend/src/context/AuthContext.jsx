@@ -13,6 +13,12 @@ export function AuthProvider({ children }) {
   }, [theme]);
 
   useEffect(() => {
+    // CRITICAL: If returning from OAuth callback, skip the /me check.
+    // AuthCallback will exchange the session_id and establish the session first.
+    if (window.location.hash?.includes("session_id=")) {
+      setUser(false); // treat as not-yet-authenticated; AuthCallback will set the user after exchange
+      return;
+    }
     (async () => {
       const token = localStorage.getItem("ec_token");
       if (!token) { setUser(false); return; }

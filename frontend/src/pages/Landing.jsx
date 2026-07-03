@@ -191,6 +191,14 @@ export default function Landing() {
               className="inline-flex items-center gap-2 px-8 py-3 rounded-full bg-primary text-primary-foreground font-semibold hover:-translate-y-0.5 transition shadow-lg shadow-primary/20">
               Get started free <ArrowRight className="w-4 h-4"/>
             </Link>
+            <Link to="/volunteer" data-testid="volunteer-cta"
+              className="inline-flex items-center gap-2 px-8 py-3 rounded-full bg-secondary hover:bg-secondary/70 font-semibold">
+              Become a volunteer
+            </Link>
+            <Link to="/schedules" data-testid="events-cta"
+              className="inline-flex items-center gap-2 px-8 py-3 rounded-full bg-card border font-semibold hover:bg-secondary">
+              Upcoming events
+            </Link>
           </div>
         </div>
       </section>

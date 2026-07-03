@@ -35,9 +35,28 @@ export default function AdminDashboard() {
     <div className="min-h-screen pb-16">
       <Navbar />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10">
-        <div className="mb-8">
-          <div className="text-primary font-mono text-sm uppercase tracking-widest mb-1">Admin control</div>
-          <h1 className="font-heading text-4xl font-bold tracking-tight">Operations overview</h1>
+        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <div className="text-primary font-mono text-sm uppercase tracking-widest mb-1">Admin control</div>
+            <h1 className="font-heading text-4xl font-bold tracking-tight">Operations overview</h1>
+          </div>
+          <div className="flex gap-2">
+            <a href={`${process.env.REACT_APP_BACKEND_URL}/api/admin/monthly-report.pdf`}
+              onClick={async (e)=>{
+                e.preventDefault();
+                const token = localStorage.getItem("ec_token");
+                const res = await fetch(`${process.env.REACT_APP_BACKEND_URL}/api/admin/monthly-report.pdf`, { headers: { Authorization: `Bearer ${token}` }});
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a"); a.href = url; a.download = `ecoclean-monthly.pdf`; a.click();
+                URL.revokeObjectURL(url);
+              }}
+              data-testid="download-pdf-btn"
+              className="px-5 py-2.5 rounded-full bg-primary text-primary-foreground font-semibold hover:-translate-y-0.5 transition text-sm">
+              📄 Download monthly PDF
+            </a>
+            <VolunteersButton />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-6 gap-4 mb-6">
@@ -149,5 +168,43 @@ function Stat({icon:Icon, label, value, tone, testid}) {
       <div className="font-heading font-bold text-2xl">{value}</div>
       <div className="text-xs text-muted-foreground uppercase tracking-widest">{label}</div>
     </div>
+  );
+}
+
+function VolunteersButton() {
+  const [open, setOpen] = React.useState(false);
+  const [list, setList] = React.useState([]);
+  const load = async () => {
+    const { data } = await api.get("/volunteers");
+    setList(data); setOpen(true);
+  };
+  return (
+    <>
+      <button onClick={load} data-testid="view-volunteers-btn"
+        className="px-5 py-2.5 rounded-full bg-secondary hover:bg-secondary/70 font-semibold text-sm">
+        👥 Volunteers
+      </button>
+      {open && (
+        <div className="fixed inset-0 z-50 bg-black/50 grid place-items-center p-4" onClick={()=>setOpen(false)}>
+          <div className="bg-card rounded-3xl border max-w-2xl w-full max-h-[80vh] overflow-y-auto p-6" onClick={e=>e.stopPropagation()} data-testid="volunteers-modal">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-heading text-xl font-bold">Volunteer signups ({list.length})</h3>
+              <button onClick={()=>setOpen(false)} className="text-muted-foreground">✕</button>
+            </div>
+            {list.length === 0 ? <div className="text-sm text-muted-foreground text-center py-8">No signups yet.</div> :
+              <div className="space-y-2">
+                {list.map(v => (
+                  <div key={v.id} className="p-3 rounded-2xl border bg-secondary/30">
+                    <div className="font-semibold">{v.name} · <span className="text-xs text-muted-foreground">{v.city}</span></div>
+                    <div className="text-xs text-muted-foreground">{v.email} · {v.phone} · Available: {v.availability}</div>
+                    {v.ngo && <div className="text-xs mt-1"><span className="font-semibold">NGO:</span> {v.ngo}</div>}
+                    {v.message && <div className="text-xs mt-1 italic">"{v.message}"</div>}
+                  </div>
+                ))}
+              </div>}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

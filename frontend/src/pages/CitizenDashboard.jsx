@@ -85,6 +85,29 @@ export default function CitizenDashboard() {
               <Trophy className="w-8 h-8 mb-2 opacity-80"/>
               <div className="font-heading text-3xl font-bold" data-testid="user-points-display">{user?.eco_points ?? 0} pts</div>
               <div className="text-white/80 text-sm mt-1">Keep reporting to level up!</div>
+              {(user?.badges || []).length > 0 && (
+                <div className="mt-4 flex flex-wrap gap-2" data-testid="user-badges">
+                  {(user.badges || []).map((b, i) => (
+                    <span key={i} className="text-xs px-2.5 py-1 rounded-full bg-white/20 backdrop-blur">{b}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-3xl bg-card border p-6" data-testid="emergency-card">
+              <div className="flex items-center gap-2 text-red-500 mb-2">
+                <span className="text-lg">🚨</span>
+                <div className="font-heading font-bold">Emergency cleanup</div>
+              </div>
+              <p className="text-sm text-muted-foreground">Spot something urgent? Flag your latest report as emergency to alert all nearby collectors instantly.</p>
+              {reports.filter(r=>r.status==="pending").slice(0,1).map(r => (
+                <button key={r.id}
+                  onClick={async()=>{ await import("@/lib/api").then(m=>m.default.post(`/reports/${r.id}/emergency`)); load(); }}
+                  data-testid={`emergency-btn-${r.id}`}
+                  className="mt-3 w-full py-2.5 rounded-full bg-red-500 text-white font-semibold hover:bg-red-600 transition">
+                  Flag as emergency
+                </button>
+              ))}
             </div>
 
             <div className="rounded-3xl bg-card border p-6" data-testid="leaderboard-preview">

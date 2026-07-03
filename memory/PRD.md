@@ -39,11 +39,17 @@ Build EcoClean AI - AI-Powered Smart Waste Reporting & Management Platform. Citi
 - [x] Monthly PDF report (admin download at /api/admin/monthly-report.pdf; styled with ReportLab)
 - [x] Achievement auto-award: 6 badges (🌱🌿🌳♻️🌍🏆) auto-awarded at 10/50/100/250/500/1000 pts + notification
 
+### Iteration 3 – Social + Achievements + In-app Push
+- [x] Shareable social impact cards: public `/impact/:id` page + `GET /api/impact/{id}` (no auth), with Web Share API + copy-link, before/after images, kg saved, CO₂ saved, AI summary
+- [x] Achievement gallery page `/achievements` with 6 badges, progress bar to next tier, locked/unlocked states, per-user progress
+- [x] In-app push notifications: NotifContext polls every 20s, unread red badge on navbar bell, sonner toasts for newly-arrived unread items, mark-all-read button, new endpoints `/api/notifications/unread-count` + `/api/notifications/read-all`
+- [x] "Open shareable impact card" button on completed report detail
+
 ## Backlog / Future
 - P1: Cloudinary integration (currently base64 in Mongo) — needs API keys from user
-- P2: In-app push notifications, achievement gallery page
-- P2: Shareable impact-cards for social virality
-- P3: Multi-language support, mobile app wrapper
+- P2: Real-time WebSocket notifications (currently 20s polling)
+- P2: Citizen name masking / opt-out for public impact cards
+- P3: Multi-language support, mobile app wrapper, weekly digest email
 
 ## Known non-blocking items
 - Citizen "My reports" list depends on citizen_id match; fresh seed Priya starts with 0 reports (expected)

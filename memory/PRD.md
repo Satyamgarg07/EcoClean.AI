@@ -6,36 +6,46 @@ Build EcoClean AI - AI-Powered Smart Waste Reporting & Management Platform. Citi
 ## Architecture
 - FastAPI (Python) + React + MongoDB
 - Gemini 3 Flash (via Emergent LLM key) for garbage detection, classification, cleanup verification
-- JWT-based auth (Bearer token via localStorage)
+- Auth: JWT (Bearer via localStorage) + Emergent-managed Google OAuth
 - Base64 image storage in MongoDB (Cloudinary can be added later)
 - Leaflet + OpenStreetMap for maps
 - Framer Motion + Tailwind + Recharts
+- PDF generation via ReportLab
 
 ## User Personas
-- Citizen: uploads waste report, tracks status, earns eco points
-- Collector: accepts nearby tasks, uploads after-cleanup photo
-- Admin: manages users, approves/rejects, analytics
+- Citizen: uploads waste report, tracks status, earns eco points, unlocks badges, can flag emergency
+- Collector: accepts nearby tasks, uploads after-cleanup photo, receives emergency alerts
+- Admin: manages users, approves/rejects, analytics, downloads monthly PDF, manages events, views volunteer signups
+- Volunteer / NGO: registers via public form, admin sees full list
 
 ## Implemented (Jan 2026)
-- [x] JWT Auth (register, login, logout, me) with role gating + brute force lockout
-- [x] Landing page (hero, how it works, bento features, impact counters, CTA)
-- [x] Citizen dashboard: photo upload, GPS auto-detect, reverse geocoding, AI analysis result display, eco points, leaderboard preview, my reports
-- [x] Collector dashboard: pending/accepted/completed tabs, accept task, after-photo upload, AI cleanup verification, navigate link
-- [x] Admin dashboard: 6 stat cards, line chart (14-day reports), pie (waste type mix), bar (collector perf), full reports table with approve/reject/assign
-- [x] Live map (Leaflet + OSM) with color-coded markers, filters (status/type/priority), popups
-- [x] Leaderboard page
-- [x] Notifications page
-- [x] Report detail view (before/after side-by-side)
+### Iteration 1 – MVP
+- [x] JWT Auth (register, login, logout, me) with role gating + brute force lockout (by email, resilient behind proxy)
+- [x] Landing (hero, how it works, bento features, impact counters, CTA)
+- [x] Citizen dashboard: photo upload + GPS auto-detect + reverse geocoding + AI analysis + eco points + leaderboard + report history
+- [x] Collector dashboard: pending/accepted/completed tabs, accept task, after-photo upload + AI verification, OSM navigate link
+- [x] Admin dashboard: 6 stat cards, line/pie/bar charts (recharts), reports table with approve/reject/assign
+- [x] Live map (Leaflet + OSM) with color-coded markers + status/type/priority filters
+- [x] Leaderboard, Notifications, Report detail (before/after side-by-side)
 - [x] Dark/light theme toggle
-- [x] Priority engine (size + duplicate count + time)
-- [x] Duplicate detection within ~200m
-- [x] Eco points system (10 pts submit, 5 bonus on cleanup)
-- [x] Notifications on submit/assign/complete/reject
-- [x] Seeded admin/collector/citizen demo accounts
+- [x] Priority engine (size + duplicate count within 200m)
+- [x] Eco points (10 on submit, 20 collector on complete, 5 citizen bonus)
+
+### Iteration 2 – Google Auth + P2 Features
+- [x] Emergent-managed Google OAuth (auth/google-session endpoint exchanges session_id → user + JWT; AuthCallback route handles #session_id fragment)
+- [x] Emergency cleanup button (citizen flags report → priority=high + notifies all collectors)
+- [x] Volunteer/NGO registration (public /volunteer form; admin sees list in modal)
+- [x] Waste-collection scheduling (admin creates events at /schedules; public view)
+- [x] Monthly PDF report (admin download at /api/admin/monthly-report.pdf; styled with ReportLab)
+- [x] Achievement auto-award: 6 badges (🌱🌿🌳♻️🌍🏆) auto-awarded at 10/50/100/250/500/1000 pts + notification
 
 ## Backlog / Future
-- P1: Cloudinary integration (currently base64 in Mongo)
-- P1: Emergent-managed Google Auth
-- P2: Emergency cleanup button, NGO collaboration, volunteer registration
-- P2: Waste scheduling, monthly PDF reports, achievements/badges auto-award
-- P2: Real push notifications
+- P1: Cloudinary integration (currently base64 in Mongo) — needs API keys from user
+- P2: In-app push notifications, achievement gallery page
+- P2: Shareable impact-cards for social virality
+- P3: Multi-language support, mobile app wrapper
+
+## Known non-blocking items
+- Citizen "My reports" list depends on citizen_id match; fresh seed Priya starts with 0 reports (expected)
+- CORS uses wildcard (safe because we use Bearer tokens, not cookies)
+- Two "First Report" badges may coexist visually (seeded vs auto-awarded); cosmetic

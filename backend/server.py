@@ -233,8 +233,10 @@ async def register(data: RegisterIn, response: Response):
 @api_router.post("/auth/login")
 async def login(data: LoginIn, request: Request, response: Response):
     email = data.email.lower()
-    ip = request.client.host if request.client else "unknown"
-    identifier = f"{ip}:{email}"
+    # Behind k8s ingress, request.client.host is not the real IP. Use X-Forwarded-For if present.
+    xff = request.headers.get("x-forwarded-for", "")
+    ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "unknown")
+    identifier = f"email:{email}"  # lockout by email to be resilient behind proxies
 
     lock = await db.login_attempts.find_one({"identifier": identifier})
     if lock and lock.get("locked_until"):
@@ -357,9 +359,10 @@ async def list_reports(
     if user["role"] == "collector" and nearby_collector:
         query["$or"] = [{"assigned_to": user["id"]}, {"status": "pending"}]
     reports = await db.reports.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    # Trim images from list view to keep light
+    # Strip full image bytes from list response to keep it lightweight; clients fetch /reports/{id} for full detail
     for r in reports:
-        r["image_thumb"] = (r.get("image_base64") or "")[:120] + "..."
+        r.pop("image_base64", None)
+        r.pop("after_image_base64", None)
     return reports
 
 @api_router.get("/reports/{report_id}")

@@ -1,0 +1,159 @@
+{
+  "project_name": "EcoClean AI",
+  "archetype": "Archetype 1: Organic & Earthy (with modern SaaS/Apple-inspired glassmorphism)",
+  "theme_strategy": "Hybrid Light/Dark Mode (Light: Clean, bright, airy. Dark: Deep obsidian with glowing neon eco-accents)",
+  "typography": {
+    "headings": {
+      "font_family": "Outfit, sans-serif",
+      "weights": ["500", "700"],
+      "usage": "Use for all H1-H4 headings. Clean, geometric, slightly futuristic.",
+      "tracking": "tracking-tight"
+    },
+    "body": {
+      "font_family": "Plus Jakarta Sans, sans-serif",
+      "weights": ["400", "500", "600"],
+      "usage": "Use for body text, form inputs, buttons, and data tables. Highly legible.",
+      "tracking": "tracking-normal"
+    },
+    "mono": {
+      "font_family": "JetBrains Mono, monospace",
+      "usage": "Use for AI classification results, coordinates, and data metric numbers."
+    },
+    "scales": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tighter leading-none",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight",
+      "h3": "text-xl sm:text-2xl font-semibold",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm text-muted-foreground",
+      "overline": "text-xs font-bold uppercase tracking-[0.2em]"
+    }
+  },
+  "color_palette": {
+    "light_mode": {
+      "background": "#FCFCF9",
+      "foreground": "#0F172A",
+      "card": "#FFFFFF",
+      "card_foreground": "#0F172A",
+      "primary": "#10B981",
+      "primary_foreground": "#FFFFFF",
+      "secondary": "#E2E8F0",
+      "secondary_foreground": "#0F172A",
+      "accent": "#059669",
+      "accent_foreground": "#FFFFFF",
+      "destructive": "#EF4444",
+      "destructive_foreground": "#FFFFFF",
+      "border": "#E2E8F0",
+      "input": "#E2E8F0",
+      "ring": "#10B981",
+      "map_markers": {
+        "pending": "#EF4444",
+        "assigned": "#F59E0B",
+        "cleaned": "#10B981"
+      }
+    },
+    "dark_mode": {
+      "background": "#0A0F0D",
+      "foreground": "#F8FAFC",
+      "card": "#131C18",
+      "card_foreground": "#F8FAFC",
+      "primary": "#10B981",
+      "primary_foreground": "#FFFFFF",
+      "secondary": "#1E293B",
+      "secondary_foreground": "#F8FAFC",
+      "accent": "#059669",
+      "accent_foreground": "#FFFFFF",
+      "destructive": "#7F1D1D",
+      "destructive_foreground": "#F8FAFC",
+      "border": "#1E293B",
+      "input": "#1E293B",
+      "ring": "#10B981"
+    }
+  },
+  "layout_and_spacing": {
+    "philosophy": "Generous spacing, multi-panel bento grid layouts for dashboards, optical alignment.",
+    "container": "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8",
+    "dashboard_grid": "grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6",
+    "spacing_scale": "Use p-6 or p-8 for cards. gap-6 between dashboard widgets.",
+    "radius": "rounded-2xl for primary cards, rounded-xl for inner elements, rounded-full for badges and avatars."
+  },
+  "surfaces_and_materials": {
+    "glassmorphism": {
+      "usage": "Sticky headers, floating map widgets, modal overlays.",
+      "light_classes": "bg-white/70 backdrop-blur-xl border border-white/40 shadow-[0_8px_32px_rgba(0,0,0,0.08)]",
+      "dark_classes": "bg-black/60 backdrop-blur-xl border border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.2)]"
+    },
+    "dashboard_cards": {
+      "usage": "Data widgets, leaderboards, report lists.",
+      "classes": "bg-card border border-border shadow-sm hover:shadow-md transition-all duration-200"
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm rounded-full px-6 py-2 transition-all hover:-translate-y-0.5",
+      "secondary": "bg-secondary text-secondary-foreground hover:bg-secondary/80 rounded-full px-6 py-2 transition-all",
+      "glass": "bg-white/20 backdrop-blur-md border border-white/30 text-white hover:bg-white/30 rounded-full"
+    },
+    "badges": {
+      "high_priority": "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400 border border-red-200 dark:border-red-800",
+      "medium_priority": "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-400 border border-orange-200 dark:border-orange-800",
+      "low_priority": "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400 border border-green-200 dark:border-green-800"
+    },
+    "navigation": {
+      "style": "Floating glassmorphic top nav on landing page. Sidebar for dashboard (Citizen/Collector/Admin)."
+    },
+    "map": {
+      "style": "Leaflet or react-map-gl with custom dark/light tiles. UI overlays (filters, stats) should float over the map using glassmorphism."
+    }
+  },
+  "motion_and_interactions": {
+    "hover_states": "All clickable items must have a clear hover state (color shift + subtle transform scale-105 or -translate-y-1).",
+    "page_transitions": "Use framer-motion for page entrances (fade in + slight slide up).",
+    "list_stagger": "Dashboard feed and leaderboard items should stagger in on load.",
+    "micro_interactions": "Checkmarks drawing in, points counter rolling up (use CountUp)."
+  },
+  "icons": {
+    "library": "lucide-react",
+    "style": "Stroke width 1.5 or 2. Consistent sizing (w-5 h-5 for inline, w-8 h-8 for widgets)."
+  },
+  "accessibility": {
+    "contrast": "Ensure all text meets WCAG AA standards. Pay special attention to glassmorphism overlays.",
+    "testing": "All interactive elements MUST include data-testid attribute (e.g., data-testid='report-submit-button')."
+  },
+  "media": {
+    "images": {
+      "hero_background": {
+        "url": "https://images.unsplash.com/photo-1600399507991-c9f51bc7cc2f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NjZ8MHwxfHNlYXJjaHwyfHxjbGVhbiUyMHBhcmslMjBuYXR1cmUlMjBzdW5zZXR8ZW58MHx8fHwxNzgzMDYzNDIxfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Green grass field during sunset. Use with a dark or gradient overlay for the landing page hero section."
+      },
+      "feature_map": {
+        "url": "https://images.unsplash.com/photo-1586449480558-33ae22ffc60d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2MDV8MHwxfHNlYXJjaHwyfHxtb2Rlcm4lMjBtYXAlMjBpbnRlcmZhY2UlMjBkYXNoYm9hcmR8ZW58MHx8fHwxNzgzMDYzNDIxfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Dark futuristic map interface. Use as a background or conceptual image for the Interactive Map feature."
+      },
+      "garbage_bins": {
+        "url": "https://images.unsplash.com/photo-1611284446314-60a58ac0deb9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzR8MHwxfHNlYXJjaHwxfHxnYXJiYWdlJTIwY29sbGVjdGlvbiUyMHJlY3ljbGluZyUyMGNsZWFuJTIwY2l0eXxlbnwwfHx8fDE3ODMwNjM0MjF8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Red, yellow, and green trash bins. Good for AI classification feature section."
+      },
+      "collector_avatar": {
+        "url": "https://images.unsplash.com/photo-1749025526602-2172d2c9d3be?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1MDZ8MHwxfHNlYXJjaHwxfHxnYXJiYWdlJTIwY29sbGVjdG9yJTIwd29ya2VyJTIwc21pbGluZ3xlbnwwfHx8fDE3ODMwNjM0MzJ8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Happy garbage collector giving peace sign. Use for testimonials or collector dashboard placeholder profile."
+      },
+      "citizen_avatar": {
+        "url": "https://images.unsplash.com/photo-1527980965255-d3b416303d12?crop=entropy&cs=srgb&fm=jpg&ixid=M3w7NDk1ODB8MHwxfHNlYXJjaHwxfHxwcm9maWxlJTIwcGljdHVyZSUyMGF2YXRhciUyMHNtaWxpbmd8ZW58MHx8fHwxNzgzMDYzNDMyfDA&ixlib=rb-4.1.0&q=85",
+        "description": "Smiling man profile picture. Use for citizen dashboard or leaderboard."
+      },
+      "eco_texture": {
+        "url": "https://images.pexels.com/photos/12321610/pexels-photo-12321610.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Detailed close-up of a vibrant green leaf. Use as a subtle textured background pattern for reward cards or certificates."
+      }
+    }
+  },
+  "instructions_to_main_agent": [
+    "Install required fonts (Outfit, Plus Jakarta Sans, JetBrains Mono) via Google Fonts in index.html or global CSS.",
+    "Implement the color palette in tailwind.config.js using CSS variables for easy dark/light mode switching.",
+    "Use standard HTML+Tailwind for the landing page to allow creative, overlapping layouts.",
+    "Use Shadcn UI components for the Dashboards (Citizen, Collector, Admin) but customize the borders to be rounded-2xl and add the glassmorphism classes where applicable.",
+    "Ensure the Interactive Map is edge-to-edge where possible, with UI controls floating on top using the defined glassmorphism classes.",
+    "Do NOT use 'Inter' font. Stick to the defined typography.",
+    "Add data-testid attributes to ALL interactive elements (buttons, inputs, map pins, tabs)."
+  ]
+}

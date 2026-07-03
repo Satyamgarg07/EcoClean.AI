@@ -12,12 +12,12 @@ import base64
 import logging
 import asyncio
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Literal
+from typing import Optional, List, Literal, Dict
 
 import bcrypt
 import jwt
 import httpx
-from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depends, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -39,6 +39,42 @@ api_router = APIRouter(prefix="/api")
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("ecoclean")
+
+# =============== WEBSOCKET HUB ===============
+class WSHub:
+    def __init__(self):
+        self.conns: Dict[str, List[WebSocket]] = {}
+    async def connect(self, user_id: str, ws: WebSocket):
+        await ws.accept()
+        self.conns.setdefault(user_id, []).append(ws)
+    def disconnect(self, user_id: str, ws: WebSocket):
+        if user_id in self.conns and ws in self.conns[user_id]:
+            self.conns[user_id].remove(ws)
+            if not self.conns[user_id]:
+                self.conns.pop(user_id, None)
+    async def send(self, user_id: str, payload: dict):
+        for ws in list(self.conns.get(user_id, [])):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                self.disconnect(user_id, ws)
+
+hub = WSHub()
+
+async def push_notification(user_id: str, message: str, ntype: str = "info"):
+    """Insert a notification and push via WebSocket if the user is connected."""
+    doc = {
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "message": message,
+        "type": ntype,
+        "read": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.notifications.insert_one(doc)
+    doc_out = {k: v for k, v in doc.items() if k != "_id"}
+    await hub.send(user_id, {"event": "notification", "data": doc_out})
+    return doc
 
 # =============== AUTH HELPERS ===============
 def hash_password(password: str) -> str:
@@ -91,6 +127,7 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=6)
     name: str
     role: Literal["citizen", "collector"] = "citizen"
+    share_name_publicly: bool = True
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -224,6 +261,7 @@ async def register(data: RegisterIn, response: Response):
         "role": data.role,
         "eco_points": 0,
         "badges": [],
+        "share_name_publicly": data.share_name_publicly,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
@@ -328,6 +366,14 @@ async def google_session(data: GoogleSessionIn, response: Response):
     set_auth_cookie(response, token)
     return {"user": user, "token": token}
 
+class PrivacyIn(BaseModel):
+    share_name_publicly: bool
+
+@api_router.post("/users/me/privacy")
+async def update_privacy(data: PrivacyIn, user: dict = Depends(get_current_user)):
+    await db.users.update_one({"id": user["id"]}, {"$set": {"share_name_publicly": data.share_name_publicly}})
+    return {"ok": True, "share_name_publicly": data.share_name_publicly}
+
 # =============== REPORTS ===============
 @api_router.post("/reports")
 async def create_report(data: ReportCreate, user: dict = Depends(require_role("citizen", "admin"))):
@@ -376,24 +422,12 @@ async def create_report(data: ReportCreate, user: dict = Depends(require_role("c
     # Award eco points if valid
     if ai["is_garbage"]:
         await db.users.update_one({"id": user["id"]}, {"$inc": {"eco_points": 10}})
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()),
-            "user_id": user["id"],
-            "message": f"Report submitted! +10 Eco Points. AI detected: {ai['waste_type']} waste.",
-            "type": "report_submitted",
-            "read": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        await _award_badges(user["id"])
+        await push_notification(user["id"],
+            f"Report submitted! +10 Eco Points. AI detected: {ai['waste_type']} waste.",
+            "report_submitted")
+        new_badges = await _award_badges(user["id"])
     else:
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()),
-            "user_id": user["id"],
-            "message": "Your report was rejected: AI did not detect garbage.",
-            "type": "report_rejected",
-            "read": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
+        await push_notification(user["id"], "Your report was rejected: AI did not detect garbage.", "report_rejected")
 
     doc.pop("_id", None)
     return doc
@@ -445,12 +479,8 @@ async def accept_report(report_id: str, user: dict = Depends(require_role("colle
         "assigned_to_name": user.get("name", ""),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }})
-    await db.notifications.insert_one({
-        "id": str(uuid.uuid4()), "user_id": r["citizen_id"],
-        "message": f"Collector {user.get('name','')} accepted your report.",
-        "type": "assigned", "read": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    })
+    await push_notification(r["citizen_id"],
+        f"Collector {user.get('name','')} accepted your report.", "assigned")
     return {"ok": True}
 
 @api_router.post("/reports/{report_id}/complete")
@@ -471,12 +501,8 @@ async def complete_report(report_id: str, data: AfterImageIn, user: dict = Depen
     }})
     if verification["cleaned"]:
         await db.users.update_one({"id": user["id"]}, {"$inc": {"eco_points": 20}})
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()), "user_id": r["citizen_id"],
-            "message": "Your reported area has been cleaned! +5 bonus Eco Points.",
-            "type": "completed", "read": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
+        await push_notification(r["citizen_id"],
+            "Your reported area has been cleaned! +5 bonus Eco Points.", "completed")
         await db.users.update_one({"id": r["citizen_id"]}, {"$inc": {"eco_points": 5}})
         await _award_badges(user["id"])
         await _award_badges(r["citizen_id"])
@@ -599,10 +625,15 @@ async def public_impact(report_id: str):
     r = await db.reports.find_one({"id": report_id}, {"_id": 0})
     if not r or r.get("status") != "completed" or not r.get("after_image_base64"):
         raise HTTPException(status_code=404, detail="Impact card not available")
-    # Only expose safe fields
+    # Respect the citizen's privacy opt-out
+    citizen = await db.users.find_one({"id": r.get("citizen_id")}, {"_id": 0, "share_name_publicly": 1, "name": 1})
+    if citizen and citizen.get("share_name_publicly") is False:
+        display_name = "An eco warrior"
+    else:
+        display_name = r.get("citizen_name") or "An eco warrior"
     return {
         "id": r["id"],
-        "citizen_name": r.get("citizen_name") or "An eco warrior",
+        "citizen_name": display_name,
         "image_base64": r.get("image_base64"),
         "after_image_base64": r.get("after_image_base64"),
         "ai": r.get("ai"),
@@ -636,12 +667,7 @@ async def _award_badges(user_id: str):
     if new_ones:
         await db.users.update_one({"id": user_id}, {"$set": {"badges": list(have)}})
         for b in new_ones:
-            await db.notifications.insert_one({
-                "id": str(uuid.uuid4()), "user_id": user_id,
-                "message": f"Achievement unlocked: {b}!",
-                "type": "achievement", "read": False,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            })
+            await push_notification(user_id, f"Achievement unlocked: {b}!", "achievement")
     return new_ones
 
 @api_router.post("/reports/{report_id}/emergency")
@@ -659,12 +685,7 @@ async def mark_emergency(report_id: str, user: dict = Depends(get_current_user))
     # Notify all collectors
     collectors = await db.users.find({"role": "collector"}, {"id": 1}).to_list(200)
     for c in collectors:
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()), "user_id": c["id"],
-            "message": "🚨 Emergency cleanup requested near you!",
-            "type": "emergency", "read": False,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
+        await push_notification(c["id"], "🚨 Emergency cleanup requested near you!", "emergency")
     return {"ok": True}
 
 # ----- Volunteer registration -----
@@ -888,3 +909,33 @@ app.add_middleware(
 @app.on_event("shutdown")
 async def shutdown():
     client.close()
+
+# =============== WEBSOCKET ROUTE ===============
+@app.websocket("/api/ws/notifications")
+async def ws_notifications(ws: WebSocket):
+    """Client connects with ?token=<jwt>. Server pushes {event:'notification', data:{...}} in real-time."""
+    token = ws.query_params.get("token")
+    user_id = None
+    try:
+        if not token:
+            await ws.close(code=4401); return
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload.get("sub")
+        if not user_id:
+            await ws.close(code=4401); return
+        await hub.connect(user_id, ws)
+        # Send initial unread count
+        count = await db.notifications.count_documents({"user_id": user_id, "read": False})
+        await ws.send_json({"event": "hello", "unread": count})
+        while True:
+            # Keep the connection alive and ignore any client messages
+            msg = await ws.receive_text()
+            if msg == "ping":
+                await ws.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        logger.info(f"WS closed: {e}")
+    finally:
+        if user_id:
+            hub.disconnect(user_id, ws)

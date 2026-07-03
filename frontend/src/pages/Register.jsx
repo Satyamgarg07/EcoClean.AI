@@ -7,7 +7,7 @@ import { Leaf, User, Mail, Lock, Users, Truck } from "lucide-react";
 export default function Register() {
   const { register } = useAuth();
   const nav = useNavigate();
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "citizen" });
+  const [form, setForm] = useState({ name: "", email: "", password: "", role: "citizen", share_name_publicly: true });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -73,6 +73,15 @@ export default function Register() {
               <input required type="password" minLength={6} value={form.password} onChange={e=>setForm({...form, password:e.target.value})}
                 data-testid="register-password"
                 className="flex-1 bg-transparent outline-none text-sm" placeholder="min 6 chars"/>
+            </div>
+          </label>
+
+          <label className="mt-4 flex items-start gap-3 p-3 rounded-2xl border cursor-pointer hover:bg-secondary/40 transition">
+            <input type="checkbox" checked={form.share_name_publicly} onChange={e=>setForm({...form, share_name_publicly:e.target.checked})}
+              data-testid="register-share-name" className="mt-0.5 w-4 h-4 accent-primary"/>
+            <div>
+              <div className="text-sm font-medium">Show my name on shareable impact cards</div>
+              <div className="text-xs text-muted-foreground">Uncheck to appear as "An eco warrior". Editable later in Settings.</div>
             </div>
           </label>
 

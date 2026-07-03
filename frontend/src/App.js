@@ -18,6 +18,7 @@ import Schedules from "@/pages/Schedules";
 import AuthCallback from "@/pages/AuthCallback";
 import Achievements from "@/pages/Achievements";
 import ImpactCard from "@/pages/ImpactCard";
+import Settings from "@/pages/Settings";
 import "@/index.css";
 
 function Protected({ children, roles }) {
@@ -57,6 +58,7 @@ function AppRouter() {
       <Route path="/admin" element={<Protected roles={["admin"]}><AdminDashboard /></Protected>} />
       <Route path="/map" element={<Protected><MapView /></Protected>} />
       <Route path="/achievements" element={<Protected><Achievements /></Protected>} />
+      <Route path="/settings" element={<Protected><Settings /></Protected>} />
       <Route path="/leaderboard" element={<Leaderboard />} />
       <Route path="/notifications" element={<Protected><Notifications /></Protected>} />
       <Route path="/reports/:id" element={<Protected><ReportDetail /></Protected>} />

@@ -59,10 +59,10 @@ export default function Navbar() {
                 )}
               </Link>
               <div className="hidden sm:flex items-center gap-2 pl-2 pr-1 border-l ml-1">
-                <div className="text-right">
-                  <div className="text-xs font-semibold" data-testid="user-name">{user.name}</div>
+                <Link to="/settings" data-testid="nav-settings" className="text-right group">
+                  <div className="text-xs font-semibold group-hover:text-primary transition" data-testid="user-name">{user.name}</div>
                   <div className="text-[10px] text-muted-foreground uppercase tracking-wider" data-testid="user-role">{user.role}</div>
-                </div>
+                </Link>
                 <button onClick={async ()=>{await logout(); nav("/");}}
                   data-testid="logout-btn"
                   className="w-9 h-9 rounded-full hover:bg-secondary grid place-items-center">

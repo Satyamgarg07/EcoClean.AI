@@ -1,10 +1,12 @@
 import React from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
+import { useNotif } from "@/context/NotifContext";
 import { Leaf, Sun, Moon, Bell, LogOut, Menu, X } from "lucide-react";
 
 export default function Navbar() {
   const { user, logout, theme, toggleTheme } = useAuth();
+  const { count } = useNotif();
   const nav = useNavigate();
   const loc = useLocation();
   const [open, setOpen] = React.useState(false);
@@ -14,6 +16,7 @@ export default function Navbar() {
   if (user && user.role === "collector") links.push({ to: "/collector", label: "Tasks" });
   if (user && user.role === "admin") links.push({ to: "/admin", label: "Admin" });
   if (user) links.push({ to: "/map", label: "Map" });
+  if (user) links.push({ to: "/achievements", label: "Achievements" });
   links.push({ to: "/leaderboard", label: "Leaderboard" });
   links.push({ to: "/schedules", label: "Events" });
   if (!user) links.push({ to: "/volunteer", label: "Volunteer" });
@@ -48,6 +51,12 @@ export default function Navbar() {
               <Link to="/notifications" data-testid="nav-notifications"
                 className="w-9 h-9 rounded-full hover:bg-secondary grid place-items-center relative">
                 <Bell className="w-4 h-4" />
+                {count > 0 && (
+                  <span data-testid="unread-badge"
+                    className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold grid place-items-center leading-none">
+                    {count > 9 ? "9+" : count}
+                  </span>
+                )}
               </Link>
               <div className="hidden sm:flex items-center gap-2 pl-2 pr-1 border-l ml-1">
                 <div className="text-right">

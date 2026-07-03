@@ -1,6 +1,8 @@
 import React from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { Toaster } from "sonner";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
+import { NotifProvider } from "@/context/NotifContext";
 import Landing from "@/pages/Landing";
 import Login from "@/pages/Login";
 import Register from "@/pages/Register";
@@ -14,6 +16,8 @@ import ReportDetail from "@/pages/ReportDetail";
 import Volunteer from "@/pages/Volunteer";
 import Schedules from "@/pages/Schedules";
 import AuthCallback from "@/pages/AuthCallback";
+import Achievements from "@/pages/Achievements";
+import ImpactCard from "@/pages/ImpactCard";
 import "@/index.css";
 
 function Protected({ children, roles }) {
@@ -46,11 +50,13 @@ function AppRouter() {
       <Route path="/register" element={<Register />} />
       <Route path="/volunteer" element={<Volunteer />} />
       <Route path="/schedules" element={<Schedules />} />
+      <Route path="/impact/:id" element={<ImpactCard />} />
       <Route path="/dashboard" element={<DashboardRouter />} />
       <Route path="/citizen" element={<Protected roles={["citizen", "admin"]}><CitizenDashboard /></Protected>} />
       <Route path="/collector" element={<Protected roles={["collector", "admin"]}><CollectorDashboard /></Protected>} />
       <Route path="/admin" element={<Protected roles={["admin"]}><AdminDashboard /></Protected>} />
       <Route path="/map" element={<Protected><MapView /></Protected>} />
+      <Route path="/achievements" element={<Protected><Achievements /></Protected>} />
       <Route path="/leaderboard" element={<Leaderboard />} />
       <Route path="/notifications" element={<Protected><Notifications /></Protected>} />
       <Route path="/reports/:id" element={<Protected><ReportDetail /></Protected>} />
@@ -61,9 +67,12 @@ function AppRouter() {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <AppRouter />
-      </BrowserRouter>
+      <NotifProvider>
+        <BrowserRouter>
+          <AppRouter />
+          <Toaster position="top-right" richColors closeButton />
+        </BrowserRouter>
+      </NotifProvider>
     </AuthProvider>
   );
 }

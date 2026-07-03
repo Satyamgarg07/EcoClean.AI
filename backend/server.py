@@ -516,6 +516,16 @@ async def get_notifications(user: dict = Depends(get_current_user)):
     notifs = await db.notifications.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
     return notifs
 
+@api_router.get("/notifications/unread-count")
+async def unread_count(user: dict = Depends(get_current_user)):
+    count = await db.notifications.count_documents({"user_id": user["id"], "read": False})
+    return {"count": count}
+
+@api_router.post("/notifications/read-all")
+async def mark_all_read(user: dict = Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user["id"], "read": False}, {"$set": {"read": True}})
+    return {"ok": True}
+
 @api_router.post("/notifications/{notif_id}/read")
 async def mark_read(notif_id: str, user: dict = Depends(get_current_user)):
     await db.notifications.update_one({"id": notif_id, "user_id": user["id"]}, {"$set": {"read": True}})
@@ -582,6 +592,23 @@ async def analytics(user: dict = Depends(require_role("admin"))):
 @api_router.get("/")
 async def root():
     return {"message": "EcoClean AI API", "status": "ok"}
+
+# Public shareable impact card (no auth) — only for completed reports with after-image
+@api_router.get("/impact/{report_id}")
+async def public_impact(report_id: str):
+    r = await db.reports.find_one({"id": report_id}, {"_id": 0})
+    if not r or r.get("status") != "completed" or not r.get("after_image_base64"):
+        raise HTTPException(status_code=404, detail="Impact card not available")
+    # Only expose safe fields
+    return {
+        "id": r["id"],
+        "citizen_name": r.get("citizen_name") or "An eco warrior",
+        "image_base64": r.get("image_base64"),
+        "after_image_base64": r.get("after_image_base64"),
+        "ai": r.get("ai"),
+        "address": r.get("address"),
+        "completed_at": r.get("completed_at"),
+    }
 
 # =============== P2: EMERGENCY / VOLUNTEER / SCHEDULE / PDF / ACHIEVEMENTS ===============
 

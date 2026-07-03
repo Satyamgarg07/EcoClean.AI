@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import Navbar from "@/components/Navbar";
 import api from "@/lib/api";
-import { ArrowLeft, MapPin, Sparkles, CheckCircle2 } from "lucide-react";
+import { ArrowLeft, MapPin, Sparkles, CheckCircle2, Share2 } from "lucide-react";
 
 export default function ReportDetail() {
   const { id } = useParams();
@@ -61,6 +61,14 @@ export default function ReportDetail() {
             )}
             {r.description && <p className="mt-4 text-sm">{r.description}</p>}
             {r.assigned_to_name && <div className="mt-3 text-xs text-muted-foreground">Assigned to: <span className="text-foreground font-semibold">{r.assigned_to_name}</span></div>}
+
+            {r.status === "completed" && r.after_image_base64 && (
+              <Link to={`/impact/${r.id}`} target="_blank" rel="noopener"
+                data-testid="share-impact-btn"
+                className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary text-primary-foreground font-semibold hover:-translate-y-0.5 transition text-sm">
+                <Share2 className="w-4 h-4"/> Open shareable impact card
+              </Link>
+            )}
           </div>
         </div>
       </div>

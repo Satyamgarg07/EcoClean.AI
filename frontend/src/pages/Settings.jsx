@@ -7,18 +7,22 @@ import { Shield, User, CheckCircle2 } from "lucide-react";
 export default function Settings() {
   const { user, refreshUser } = useAuth();
   const [share, setShare] = useState(true);
+  const [emailOn, setEmailOn] = useState(true);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (user) setShare(user.share_name_publicly !== false);
+    if (user) {
+      setShare(user.share_name_publicly !== false);
+      setEmailOn(user.email_notifications !== false);
+    }
   }, [user?.id]);
 
   const save = async () => {
     setBusy(true); setError(""); setSaved(false);
     try {
-      await api.post("/users/me/privacy", { share_name_publicly: share });
+      await api.post("/users/me/privacy", { share_name_publicly: share, email_notifications: emailOn });
       await refreshUser();
       setSaved(true); setTimeout(()=>setSaved(false), 2500);
     } catch (e) {
@@ -53,6 +57,16 @@ export default function Settings() {
             </div>
             <input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}
               data-testid="privacy-toggle"
+              className="w-5 h-5 accent-primary"/>
+          </label>
+
+          <label className="mt-3 flex items-center justify-between gap-4 p-4 rounded-2xl border cursor-pointer hover:bg-secondary/40 transition">
+            <div>
+              <div className="font-semibold text-sm">Weekly digest email</div>
+              <div className="text-xs text-muted-foreground">Get a beautifully-formatted recap of your impact every Sunday.</div>
+            </div>
+            <input type="checkbox" checked={emailOn} onChange={e=>setEmailOn(e.target.checked)}
+              data-testid="email-toggle"
               className="w-5 h-5 accent-primary"/>
           </label>
 

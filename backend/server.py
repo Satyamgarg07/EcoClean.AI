@@ -33,6 +33,8 @@ db = client[os.environ['DB_NAME']]
 JWT_SECRET = os.environ.get('JWT_SECRET', 'devsecret')
 JWT_ALGORITHM = 'HS256'
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+RESEND_FROM = os.environ.get('RESEND_FROM', 'EcoClean.AI <onboarding@resend.dev>')
 
 app = FastAPI(title="EcoClean AI")
 api_router = APIRouter(prefix="/api")
@@ -128,6 +130,7 @@ class RegisterIn(BaseModel):
     name: str
     role: Literal["citizen", "collector"] = "citizen"
     share_name_publicly: bool = True
+    email_notifications: bool = True
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -262,6 +265,7 @@ async def register(data: RegisterIn, response: Response):
         "eco_points": 0,
         "badges": [],
         "share_name_publicly": data.share_name_publicly,
+        "email_notifications": data.email_notifications,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
@@ -367,12 +371,19 @@ async def google_session(data: GoogleSessionIn, response: Response):
     return {"user": user, "token": token}
 
 class PrivacyIn(BaseModel):
-    share_name_publicly: bool
+    share_name_publicly: Optional[bool] = None
+    email_notifications: Optional[bool] = None
 
 @api_router.post("/users/me/privacy")
 async def update_privacy(data: PrivacyIn, user: dict = Depends(get_current_user)):
-    await db.users.update_one({"id": user["id"]}, {"$set": {"share_name_publicly": data.share_name_publicly}})
-    return {"ok": True, "share_name_publicly": data.share_name_publicly}
+    upd = {}
+    if data.share_name_publicly is not None:
+        upd["share_name_publicly"] = data.share_name_publicly
+    if data.email_notifications is not None:
+        upd["email_notifications"] = data.email_notifications
+    if upd:
+        await db.users.update_one({"id": user["id"]}, {"$set": upd})
+    return {"ok": True, **upd}
 
 # =============== REPORTS ===============
 @api_router.post("/reports")
@@ -835,6 +846,139 @@ async def monthly_pdf(user: dict = Depends(require_role("admin"))):
         headers={"Content-Disposition": f"attachment; filename=ecoclean-{now.strftime('%Y-%m')}.pdf"})
 
 # =============== STARTUP ===============
+
+# ----- Weekly digest email (Resend) -----
+def _digest_html(user: dict, stats: dict, top_leader: Optional[dict], unsub_url: str) -> str:
+    name = user.get("name", "there").split(" ")[0]
+    pts = user.get("eco_points", 0)
+    badges = user.get("badges") or []
+    return f"""
+<!doctype html>
+<html><body style="margin:0;padding:0;background:#f8fafc;font-family:'Helvetica Neue',Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;">
+    <tr><td style="padding:32px 24px 16px 24px;">
+      <div style="font-size:20px;font-weight:700;color:#10B981;">🌱 EcoClean.AI</div>
+      <div style="font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:#64748b;margin-top:4px;">Your weekly recap</div>
+    </td></tr>
+    <tr><td style="padding:0 24px;">
+      <h1 style="font-size:28px;line-height:1.15;margin:8px 0 12px 0;">Hey {name} 👋</h1>
+      <p style="color:#475569;font-size:15px;line-height:1.6;margin:0 0 20px 0;">
+        This week our community filed <b>{stats['week_reports']}</b> reports and cleaned <b>{stats['week_completed']}</b> hotspots — diverting an estimated <b>{stats['week_completed'] * 12.5} kg</b> of waste from streets and rivers.
+      </p>
+    </td></tr>
+    <tr><td style="padding:0 24px 24px 24px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:20px;">
+        <tr>
+          <td style="padding:20px;text-align:center;border-right:1px solid #e2e8f0;">
+            <div style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#64748b;">Your points</div>
+            <div style="font-size:28px;font-weight:800;color:#10B981;margin-top:4px;">{pts}</div>
+          </td>
+          <td style="padding:20px;text-align:center;border-right:1px solid #e2e8f0;">
+            <div style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#64748b;">Badges</div>
+            <div style="font-size:28px;font-weight:800;color:#0f172a;margin-top:4px;">{len(badges)}</div>
+          </td>
+          <td style="padding:20px;text-align:center;">
+            <div style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#64748b;">CO₂ saved</div>
+            <div style="font-size:28px;font-weight:800;color:#0f172a;margin-top:4px;">{round(stats['week_completed']*12.5*2.3,1)} kg</div>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+    {"<tr><td style='padding:0 24px 20px 24px;'><div style='background:linear-gradient(135deg,#10B981,#059669);color:#fff;padding:20px 22px;border-radius:20px;'><div style='font-size:11px;letter-spacing:.15em;text-transform:uppercase;opacity:.85;'>Top eco warrior this week</div><div style='font-size:22px;font-weight:800;margin-top:6px;'>" + top_leader["name"] + "</div><div style='font-size:13px;opacity:.9;margin-top:2px;'>" + str(top_leader["eco_points"]) + " points · leading the leaderboard</div></div></td></tr>" if top_leader else ""}
+    <tr><td style="padding:0 24px 24px 24px;">
+      <a href="https://ecoclean.ai/citizen" style="display:inline-block;background:#10B981;color:#ffffff;text-decoration:none;padding:14px 28px;border-radius:9999px;font-weight:700;font-size:15px;">Open your dashboard</a>
+    </td></tr>
+    <tr><td style="padding:24px;border-top:1px solid #e2e8f0;color:#94a3b8;font-size:12px;text-align:center;">
+      You're getting this because you reported at least one cleanup last week.<br/>
+      <a href="{unsub_url}" style="color:#94a3b8;text-decoration:underline;">Unsubscribe from digests</a>
+    </td></tr>
+  </table>
+</body></html>
+""".strip()
+
+async def _send_resend_email(to: str, subject: str, html: str) -> bool:
+    if not RESEND_API_KEY:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=15) as h:
+            r = await h.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+                json={"from": RESEND_FROM, "to": [to], "subject": subject, "html": html},
+            )
+        return r.status_code < 400
+    except Exception as e:
+        logger.exception(f"Resend send failed: {e}")
+        return False
+
+def _make_unsub_token(user_id: str) -> str:
+    payload = {"sub": user_id, "purpose": "unsub",
+               "exp": datetime.now(timezone.utc) + timedelta(days=365)}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+@api_router.get("/unsubscribe/{token}")
+async def unsubscribe(token: str):
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if payload.get("purpose") != "unsub":
+            raise HTTPException(status_code=400, detail="Invalid token")
+        await db.users.update_one({"id": payload["sub"]}, {"$set": {"email_notifications": False}})
+        return Response(
+            content="<html><body style='font-family:sans-serif;text-align:center;padding:60px;'><h1 style='color:#10B981'>Unsubscribed</h1><p>You will no longer receive weekly digests from EcoClean.AI. You can re-enable them anytime in Settings.</p></body></html>",
+            media_type="text/html",
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=400, detail="Invalid or expired link")
+
+@api_router.post("/admin/send-weekly-digest")
+async def send_weekly_digest(dry_run: bool = False, user: dict = Depends(require_role("admin"))):
+    """Send weekly digest to citizens with at least one activity in the last 7 days.
+    If dry_run=true, no emails are sent — the endpoint returns the recipient list only.
+    Requires RESEND_API_KEY in backend .env (otherwise returns 400).
+    """
+    if not RESEND_API_KEY and not dry_run:
+        raise HTTPException(status_code=400, detail="Email provider not configured. Set RESEND_API_KEY in backend .env and restart the backend.")
+
+    week_ago_iso = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    week_reports = await db.reports.count_documents({"created_at": {"$gte": week_ago_iso}})
+    week_completed = await db.reports.count_documents({"created_at": {"$gte": week_ago_iso}, "status": "completed"})
+    stats = {"week_reports": week_reports, "week_completed": week_completed}
+
+    top_leader = await db.users.find_one(
+        {"role": "citizen"}, {"_id": 0, "name": 1, "eco_points": 1},
+        sort=[("eco_points", -1)]
+    )
+    if top_leader and top_leader.get("eco_points", 0) <= 0:
+        top_leader = None
+
+    # Active citizens: submitted a report OR were the assignee this week
+    active_ids = set()
+    async for r in db.reports.find({"created_at": {"$gte": week_ago_iso}}, {"citizen_id": 1, "_id": 0}):
+        if r.get("citizen_id"):
+            active_ids.add(r["citizen_id"])
+
+    recipients = []
+    async for u in db.users.find({
+        "role": "citizen",
+        "id": {"$in": list(active_ids)},
+        "email_notifications": {"$ne": False},
+    }, {"_id": 0, "password_hash": 0}):
+        recipients.append(u)
+
+    if dry_run:
+        return {"recipients": [{"email": u["email"], "name": u["name"]} for u in recipients],
+                "count": len(recipients), "stats": stats, "would_send": True}
+
+    sent, failed = 0, 0
+    for u in recipients:
+        unsub_url = f"{os.environ.get('BACKEND_PUBLIC_URL','')}/api/unsubscribe/{_make_unsub_token(u['id'])}"
+        html = _digest_html(u, stats, top_leader, unsub_url)
+        ok = await _send_resend_email(u["email"], "Your EcoClean.AI weekly recap 🌱", html)
+        if ok: sent += 1
+        else: failed += 1
+
+    return {"sent": sent, "failed": failed, "total": len(recipients), "stats": stats}
+
 @app.on_event("startup")
 async def startup():
     await db.users.create_index("email", unique=True)

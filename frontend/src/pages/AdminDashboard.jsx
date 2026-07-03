@@ -55,6 +55,7 @@ export default function AdminDashboard() {
               className="px-5 py-2.5 rounded-full bg-primary text-primary-foreground font-semibold hover:-translate-y-0.5 transition text-sm">
               📄 Download monthly PDF
             </a>
+            <SendDigestButton />
             <VolunteersButton />
           </div>
         </div>
@@ -170,6 +171,31 @@ function Stat({icon:Icon, label, value, tone, testid}) {
     </div>
   );
 }
+
+function SendDigestButton() {
+  const [busy, setBusy] = React.useState(false);
+  const [msg, setMsg] = React.useState("");
+  const send = async () => {
+    setBusy(true); setMsg("");
+    try {
+      const { data } = await api.post("/admin/send-weekly-digest");
+      setMsg(`Sent ${data.sent}/${data.total} · ${data.failed} failed`);
+    } catch (e) {
+      const detail = e.response?.data?.detail;
+      setMsg(typeof detail === "string" ? detail : "Failed to send");
+    } finally { setBusy(false); setTimeout(()=>setMsg(""), 8000); }
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <button onClick={send} disabled={busy} data-testid="send-digest-btn"
+        className="px-5 py-2.5 rounded-full bg-secondary hover:bg-secondary/70 font-semibold text-sm disabled:opacity-60">
+        {busy ? "Sending…" : "✉️ Send weekly digest"}
+      </button>
+      {msg && <span className="text-xs text-muted-foreground max-w-xs" data-testid="digest-msg">{msg}</span>}
+    </div>
+  );
+}
+
 
 function VolunteersButton() {
   const [open, setOpen] = React.useState(false);
